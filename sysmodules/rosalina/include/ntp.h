@@ -29,6 +29,8 @@
 #include <3ds/types.h>
 #include <time.h>
 
+u32 ntpGetServerIp(void); // 0 if the default servers are in use
+Result ntpSetServerIp(u32 ip); // 0 restores the default servers
 Result ntpGetTimeStamp(u64 *msSince1900, u64 *samplingTick);
 Result ntpSetTimeDate(u64 msSince1900, u64 samplingTick);
 Result ntpNullifyUserTimeOffset(void); // not actually used for NTP

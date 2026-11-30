@@ -71,6 +71,7 @@ Menu miscellaneousMenu = {
         { "Change the menu combo", METHOD, .method = &MiscellaneousMenu_ChangeMenuCombo },
         { "Start InputRedirection", METHOD, .method = &MiscellaneousMenu_InputRedirection },
         { "Update time and date via NTP", METHOD, .method = &MiscellaneousMenu_UpdateTimeDateNtp },
+        { "Set NTP server", METHOD, .method = &MiscellaneousMenu_SetNtpServer },
         { "Nullify user time offset", METHOD, .method = &MiscellaneousMenu_NullifyUserTimeOffset },
         { "Dump DSP firmware", METHOD, .method = &MiscellaneousMenu_DumpDspFirm },
         { "Show temperature in Fahrenheit", METHOD, .method = &MiscellaneousMenu_ToggleTemperatureUnit },
@@ -83,9 +84,9 @@ int lastNtpTzOffset = 0;
 void MiscellaneousMenu_UpdateTemperatureUnitEntry(void)
 {
     if (lumaMcuConfig.flags & MCUCFG_FLAG_TEMPERATURE_IN_FAHRENHEIT)
-        miscellaneousMenu.items[6].title = "Show temperature in Celsius   ";
+        miscellaneousMenu.items[7].title = "Show temperature in Celsius   ";
     else
-        miscellaneousMenu.items[6].title = "Show temperature in Fahrenheit";
+        miscellaneousMenu.items[7].title = "Show temperature in Fahrenheit";
 }
 
 void MiscellaneousMenu_ToggleTemperatureUnit(void)
@@ -337,6 +338,7 @@ void MiscellaneousMenu_UpdateTimeDateNtp(void)
     int utcOffset = dt / 60;
     int utcOffsetMinute = dt%60;
     int absOffset;
+    u32 serverIp = ntpGetServerIp();
 
     Draw_Lock();
     Draw_ClearFramebuffer();
@@ -351,6 +353,11 @@ void MiscellaneousMenu_UpdateTimeDateNtp(void)
         absOffset = utcOffset - 12;
         absOffset = absOffset < 0 ? -absOffset : absOffset;
         posY = Draw_DrawFormattedString(10, 30, COLOR_WHITE, "Current UTC offset:  %c%02d%02d", utcOffset < 12 ? '-' : '+', absOffset, utcOffsetMinute);
+        if(serverIp != 0)
+            posY = Draw_DrawFormattedString(10, posY + SPACING_Y, COLOR_WHITE, "NTP server: %d.%d.%d.%d",
+                (int)(serverIp >> 24), (int)((serverIp >> 16) & 0xFF), (int)((serverIp >> 8) & 0xFF), (int)(serverIp & 0xFF));
+        else
+            posY = Draw_DrawString(10, posY + SPACING_Y, COLOR_WHITE, "NTP server: default servers");
         posY = Draw_DrawFormattedString(10, posY + SPACING_Y, COLOR_WHITE, "Use DPAD Left/Right to change hour offset.\nUse DPAD Up/Down to change minute offset.\nPress A when done.") + SPACING_Y;
 
         Draw_FlushFramebuffer();
@@ -364,7 +371,7 @@ void MiscellaneousMenu_UpdateTimeDateNtp(void)
     }
     while(!(input & (KEY_A | KEY_B)) && !menuShouldExit);
 
-    if (input & KEY_B)
+    if (!(input & KEY_A))
         return;
 
     utcOffset -= 12;
@@ -398,6 +405,66 @@ void MiscellaneousMenu_UpdateTimeDateNtp(void)
         else
             Draw_DrawFormattedString(10, posY + 2 * SPACING_Y, COLOR_WHITE, "Time/date updated successfully.") + SPACING_Y;
 
+        Draw_FlushFramebuffer();
+        Draw_Unlock();
+    }
+    while(!(waitInput() & KEY_B) && !menuShouldExit);
+}
+
+void MiscellaneousMenu_SetNtpServer(void)
+{
+    static const int digitValues[3] = { 100, 10, 1 };
+
+    u32 ip = ntpGetServerIp();
+    int octets[4] = { ip >> 24, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF };
+    u32 cursor = 0; // one of the 12 digits
+    u32 input = 0;
+
+    Draw_Lock();
+    Draw_ClearFramebuffer();
+    Draw_FlushFramebuffer();
+    Draw_Unlock();
+
+    do
+    {
+        Draw_Lock();
+        Draw_DrawString(10, 10, COLOR_TITLE, "Miscellaneous options menu");
+        u32 posY = Draw_DrawString(10, 30, COLOR_WHITE, "Use DPAD Left/Right to choose a digit.\nUse DPAD Up/Down to change it.\nPress A to save, B to cancel.\n\n0.0.0.0 restores the default servers.\n\n");
+        Draw_DrawFormattedString(10, posY, COLOR_WHITE, "%03d.%03d.%03d.%03d", octets[0], octets[1], octets[2], octets[3]);
+        Draw_DrawString(10, posY + SPACING_Y, COLOR_TITLE, "               ");
+        Draw_DrawString(10 + SPACING_X * (cursor + cursor / 3), posY + SPACING_Y, COLOR_TITLE, "^");
+        Draw_FlushFramebuffer();
+        Draw_Unlock();
+
+        input = waitInput();
+
+        int *octet = &octets[cursor / 3];
+        int digitValue = digitValues[cursor % 3];
+        if(input & KEY_LEFT) cursor = (12 + cursor - 1) % 12;
+        if(input & KEY_RIGHT) cursor = (cursor + 1) % 12;
+        if((input & KEY_UP) && *octet + digitValue <= 255) *octet += digitValue;
+        if((input & KEY_DOWN) && *octet - digitValue >= 0) *octet -= digitValue;
+    }
+    while(!(input & (KEY_A | KEY_B)) && !menuShouldExit);
+
+    if(!(input & KEY_A))
+        return;
+
+    Result res = ntpSetServerIp((u32)octets[0] << 24 | octets[1] << 16 | octets[2] << 8 | octets[3]);
+
+    Draw_Lock();
+    Draw_ClearFramebuffer();
+    Draw_FlushFramebuffer();
+    Draw_Unlock();
+
+    do
+    {
+        Draw_Lock();
+        Draw_DrawString(10, 10, COLOR_TITLE, "Miscellaneous options menu");
+        if(R_SUCCEEDED(res))
+            Draw_DrawString(10, 30, COLOR_WHITE, "NTP server saved.");
+        else
+            Draw_DrawFormattedString(10, 30, COLOR_WHITE, "Operation failed (0x%08lx).", res);
         Draw_FlushFramebuffer();
         Draw_Unlock();
     }
