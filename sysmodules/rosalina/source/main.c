@@ -175,6 +175,7 @@ static void handleShellNotification(u32 notificationId)
         // and shell close, then NS demuxes it and fires 0x213 and 0x214.
         handleShellOpened();
         menuShouldExit = false;
+        SysConfigMenu_NotifyAutoConnect();
     } else {
         // Shell closed
         menuShouldExit = true;
@@ -195,14 +196,6 @@ static void handlePreTermNotification(u32 notificationId)
     // Ask the debugger to terminate in approx 2 * 100ms
     debuggerDisable(100 * 1000 * 1000LL);
 
-    // Kill the ac session if needed
-    if(isConnectionForced)
-    {
-        acExit();
-        isConnectionForced = false;
-        SysConfigMenu_UpdateStatus(true);
-    }
-
     Draw_Lock();
     if (isHidInitialized)
         hidExit();
@@ -214,6 +207,9 @@ static void handlePreTermNotification(u32 notificationId)
     preTerminationRequested = true;
     svcSignalEvent(preTerminationEvent);
     Draw_Unlock();
+
+    // Kill the ac session if needed (after preTerminationEvent so any in-flight connect unblocks)
+    SysConfigMenu_ShutdownWifi();
 }
 
 static void handleNextApplicationDebuggedByForce(u32 notificationId)
@@ -268,6 +264,7 @@ int main(void)
     ScreenFiltersMenu_LoadConfig();
     MiscellaneousMenu_UpdateTemperatureUnitEntry();
 
+    MyThread *autoConnectThread = SysConfigMenu_CreateAutoConnectThread();
     MyThread *menuThread = menuCreateThread();
     MyThread *taskRunnerThread = taskRunnerCreateThread();
     MyThread *errDispThread = errDispCreateThread();
@@ -282,6 +279,7 @@ int main(void)
 
     MyThread_Join(taskRunnerThread, -1LL);
     MyThread_Join(errDispThread, -1LL);
+    MyThread_Join(autoConnectThread, -1LL);
 
     return 0;
 }
