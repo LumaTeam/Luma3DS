@@ -60,6 +60,8 @@ enum multiOptions
 #define MCUCFG_FLAGS_AUDIO_ROUTING_SHIFT            2
 #define MCUCFG_FLAGS_AUDIO_ROUTING_MASK             (3u << MCUCFG_FLAGS_AUDIO_ROUTING_SHIFT)
 #define MCUCFG_FLAG_TEMPERATURE_IN_FAHRENHEIT       BIT(4)
+#define MCUCFG_FLAGS_AUTO_WIFI_SLOT_SHIFT           5 // 2 bits: 0 = disabled, 1-3 = connection slot
+#define MCUCFG_FLAGS_AUTO_WIFI_SLOT_MASK            (3u << MCUCFG_FLAGS_AUTO_WIFI_SLOT_SHIFT)
 
 typedef enum AudioRouting
 {
@@ -94,6 +96,11 @@ extern LumaMcuConfig lumaMcuConfig;
 static inline AudioRouting LumaConfig_GetAudioRouting(void)
 {
     return (AudioRouting)((lumaMcuConfig.flags & MCUCFG_FLAGS_AUDIO_ROUTING_MASK) >> MCUCFG_FLAGS_AUDIO_ROUTING_SHIFT);
+}
+
+static inline u32 LumaConfig_GetAutoWifiSlot(void)
+{
+    return (lumaMcuConfig.flags & MCUCFG_FLAGS_AUTO_WIFI_SLOT_MASK) >> MCUCFG_FLAGS_AUTO_WIFI_SLOT_SHIFT;
 }
 
 void LumaConfig_LoadMcuConfig(void);

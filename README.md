@@ -42,6 +42,10 @@ Once boot9strap has been installed, simply download the [latest release archive]
 
 **GDB ports**, when enabled, are `4000-4002` for the normal ports. Use of `attach` in "extended-remote" mode, alongside `info os processes` is supported and encouraged (for reverse-engineering, also check out `monitor getmemregions`). The port for the break-on-start feature is `4003` without "extended-remote". Both devkitARM-patched GDB and IDA Pro (without "stepping support" enabled) are actively supported.
 
+**Offline Wi-Fi auto-connection** keeps the console on a saved network with no internet access, across reboots. In Rosalina, under `System configuration` > `Control Wireless connection`, press `A` to force a one-off connection, `X` to toggle auto-connection on a slot (it connects now, reconnects when the link is lost, and connects again about 15 seconds after every boot; press `X` on that slot again to turn it off), or `Y` to drop a forced connection. Auto-connection is off by default, and saved immediately to the MCU, not to `config.ini`.
+
+Up to 5 attempts are made (backing off 30, 60, 120, and 240 seconds between failures), then none until the shell is next opened or a slot is selected. Nothing is attempted during sleep, while wireless is off, while something else is connected, or during local play and StreetPass; the connection is also dropped when local play or StreetPass starts, and a game may need to retry when that happens. The system's own auto-connection, and thus SpotPass, may not work while a connection is forced.
+
 We have a wiki, however it is currently very outdated.
 
 ## Components

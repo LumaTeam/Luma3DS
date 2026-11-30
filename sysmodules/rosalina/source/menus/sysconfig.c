@@ -61,6 +61,22 @@ Menu sysconfigMenu = {
 
 bool isConnectionForced = false;
 
+#define WIFI_CONNECT_TIMEOUT_NS (60 * 1000 * 1000 * 1000LL)
+#define WIFI_AUTO_SETTLE_NS     (15 * 1000 * 1000 * 1000LL) // after boot, wake-up or settings change
+#define WIFI_AUTO_POLL_NS       (10 * 1000 * 1000 * 1000LL)
+#define WIFI_AUTO_BACKOFF_NS    (30 * 1000 * 1000 * 1000LL) // doubled on each consecutive failure
+#define WIFI_AUTO_MAX_ATTEMPTS  5                           // then stop until the next wake-up or settings change
+#define WIFI_AUTO_STABLE_POLLS  30                          // polls the link must stay up for the attempts to be forgotten
+
+static LightLock wifiLock; // serializes all ac session operations across Rosalina threads
+
+static MyThread autoConnectThread;
+static u8 CTR_ALIGN(8) autoConnectThreadStack[THREAD_STACK_SIZE];
+static Handle autoConnectEvent;
+static const char *volatile autoConnectStatus = "off"; // what the thread last did, shown on the wireless screen
+static volatile u32 autoConnectAttempts = 0;
+static u32 autoConnectStablePolls = 0;
+
 static Result SysConfigMenu_ApplyLedMasterBrightnessOverride(void)
 {
     u8 override = lumaMcuConfig.ledMasterBrightnessOverride;
@@ -310,26 +326,40 @@ void SysConfigMenu_ToggleWireless(void)
     while(!menuShouldExit);
 }
 
-void SysConfigMenu_UpdateStatus(bool control)
+// wifiLock must be held
+static void SysConfigMenu_ReleaseForcedConnection(void)
 {
-    MenuItem *item = &sysconfigMenu.items[1];
-
-    if(control)
-    {
-        item->title = "Control Wireless connection";
-        item->method = &SysConfigMenu_ControlWifi;
-    }
-    else
-    {
-        item->title = "Disable forced wireless connection";
-        item->method = &SysConfigMenu_DisableForcedWifiConnection;
-    }
+    acExit();
+    isConnectionForced = false;
 }
 
-static bool SysConfigMenu_ForceWifiConnection(u32 slot)
+void SysConfigMenu_LockWifi(void)
 {
-    char ssid[0x20 + 1] = {0};
-    isConnectionForced = false;
+    LightLock_Lock(&wifiLock);
+}
+
+void SysConfigMenu_UnlockWifi(void)
+{
+    LightLock_Unlock(&wifiLock);
+}
+
+void SysConfigMenu_ShutdownWifi(void)
+{
+    LightLock_Lock(&wifiLock);
+    if(isConnectionForced)
+        SysConfigMenu_ReleaseForcedConnection();
+    LightLock_Unlock(&wifiLock);
+}
+
+// wifiLock must be held. The connection lasts as long as the ac session stays open, which is what
+// keeps it from being torn down when no one else is using it.
+static bool SysConfigMenu_ConnectToSlot(u32 slot, char *ssid)
+{
+    if(isConnectionForced)
+        SysConfigMenu_ReleaseForcedConnection();
+
+    if(preTerminationRequested)
+        return false;
 
     if(R_FAILED(acInit()))
         return false;
@@ -341,30 +371,58 @@ static bool SysConfigMenu_ForceWifiConnection(u32 slot)
     ACU_SetRequestEulaVersion(&config);
 
     Handle connectEvent = 0;
-    svcCreateEvent(&connectEvent, RESET_ONESHOT);
+    if(R_FAILED(svcCreateEvent(&connectEvent, RESET_ONESHOT)))
+    {
+        acExit();
+        return false;
+    }
 
     bool forcedConnection = false;
     if(R_SUCCEEDED(ACU_ConnectAsync(&config, connectEvent)))
     {
-        if(R_SUCCEEDED(svcWaitSynchronization(connectEvent, -1)) && R_SUCCEEDED(ACU_GetSSID(ssid)))
-            forcedConnection = true;
+        Handle handles[2] = { connectEvent, preTerminationEvent };
+        s32 idx = -1;
+        Result res = svcWaitSynchronizationN(&idx, handles, 2, false, WIFI_CONNECT_TIMEOUT_NS);
+        if(!preTerminationRequested && res == 0 && idx == 0 && R_SUCCEEDED(ACU_GetSSID(ssid)))
+        {
+            u32 wifiStatus = 0;
+            if(R_FAILED(ACU_GetWifiStatus(&wifiStatus)) || wifiStatus == (1u << slot))
+                forcedConnection = true;
+        }
     }
     svcCloseHandle(connectEvent);
 
     if(forcedConnection)
-    {
         isConnectionForced = true;
-        SysConfigMenu_UpdateStatus(false);
-    }
     else
         acExit();
+
+    return forcedConnection;
+}
+
+static void SysConfigMenu_ForceWifiConnection(u32 slot, bool enableAutoConnect)
+{
+    char ssid[0x20 + 1] = {0};
+
+    LightLock_Lock(&wifiLock);
+    if(enableAutoConnect)
+        LumaConfig_SetMcuConfigFlags(MCUCFG_FLAGS_AUTO_WIFI_SLOT_MASK, (slot + 1) << MCUCFG_FLAGS_AUTO_WIFI_SLOT_SHIFT);
+    bool forcedConnection = SysConfigMenu_ConnectToSlot(slot, ssid);
+    if(enableAutoConnect)
+    {
+        autoConnectAttempts = 0;
+        autoConnectStablePolls = 0;
+        autoConnectStatus = forcedConnection ? "connected" : "failed, will retry";
+        SysConfigMenu_NotifyAutoConnect();
+    }
+    LightLock_Unlock(&wifiLock);
 
     char infoString[80] = {0};
     u32 infoStringColor = forcedConnection ? COLOR_GREEN : COLOR_RED;
     if(forcedConnection)
         sprintf(infoString, "Succesfully forced a connection to: %s", ssid);
     else
-       sprintf(infoString, "Failed to connect to slot %d", (int)slot + 1);
+        sprintf(infoString, "Failed to connect to slot %d", (int)slot + 1);
 
     Draw_Lock();
     Draw_ClearFramebuffer();
@@ -387,8 +445,6 @@ static bool SysConfigMenu_ForceWifiConnection(u32 slot)
             break;
     }
     while(!menuShouldExit);
-
-    return forcedConnection;
 }
 
 void SysConfigMenu_TogglePowerButton(void)
@@ -440,30 +496,44 @@ void SysConfigMenu_ControlWifi(void)
     Draw_Unlock();
 
     u32 slot = 0;
-    char ssids[3][32] = {{0}};
+    char ssids[3][33] = {{0}};
 
+    LightLock_Lock(&wifiLock);
     Result resInit = acInit();
     for (u32 i = 0; i < 3; i++)
     {
-        if (R_SUCCEEDED(ACI_LoadNetworkSetting(i)))
+        if (R_SUCCEEDED(resInit) && R_SUCCEEDED(ACI_LoadNetworkSetting(i)))
             ACI_GetNetworkWirelessEssidSecuritySsid(ssids[i]);
         else
             strcpy(ssids[i], "(not configured)");
     }
     if (R_SUCCEEDED(resInit))
         acExit();
+    LightLock_Unlock(&wifiLock);
 
     do
     {
+        u32 autoSlot = LumaConfig_GetAutoWifiSlot();
+
         Draw_Lock();
         Draw_DrawString(10, 10, COLOR_TITLE, "System configuration menu");
-        u32 posY = Draw_DrawString(10, 30, COLOR_WHITE, "Press A to force a connection to slot, B to go back\n\n");
+        u32 posY = Draw_DrawString(10, 30, COLOR_WHITE,
+            "Press A to force once, X to toggle auto-connect,\n"
+            "Y to drop forced connection, B to go back.\n\n");
 
         for (u32 i = 0; i < 3; i++)
         {
             Draw_DrawString(10, posY + SPACING_Y * i, COLOR_TITLE, slot == i ? ">" : " ");
-            Draw_DrawFormattedString(30, posY + SPACING_Y * i, COLOR_WHITE, "[%d] %s", (int)i + 1, ssids[i]);
+            Draw_DrawFormattedString(30, posY + SPACING_Y * i, COLOR_WHITE, "[%d] %-32.32s %s", (int)i + 1, ssids[i], autoSlot == i + 1 ? "(auto)" : "      ");
         }
+
+        Draw_DrawFormattedString(10, posY + SPACING_Y * 4, COLOR_WHITE, "Forced: %-3s", isConnectionForced ? "yes" : "no ");
+        Draw_DrawFormattedString(10, posY + SPACING_Y * 5, COLOR_WHITE, "Auto-connect: %-32s", autoConnectStatus);
+        Draw_DrawFormattedString(10, posY + SPACING_Y * 6, COLOR_WHITE, "Attempts: %d/%d", (int)autoConnectAttempts, WIFI_AUTO_MAX_ATTEMPTS);
+        Draw_DrawString(10, posY + SPACING_Y * 8, COLOR_WHITE,
+            "The system's own auto-connection, and thus\n"
+            "SpotPass, may not work while a connection is\n"
+            "forced.");
 
         Draw_FlushFramebuffer();
         Draw_Unlock();
@@ -472,16 +542,43 @@ void SysConfigMenu_ControlWifi(void)
 
         if(pressed & KEY_A)
         {
-            if(SysConfigMenu_ForceWifiConnection(slot))
-            {
-                // Connection successfully forced, return from this menu to prevent ac handle refcount leakage.
-                break;
-            }
+            SysConfigMenu_ForceWifiConnection(slot, false);
 
             Draw_Lock();
             Draw_ClearFramebuffer();
             Draw_FlushFramebuffer();
             Draw_Unlock();
+        }
+        else if(pressed & KEY_X)
+        {
+            if(autoSlot == slot + 1)
+            {
+                LightLock_Lock(&wifiLock);
+                LumaConfig_SetMcuConfigFlags(MCUCFG_FLAGS_AUTO_WIFI_SLOT_MASK, 0);
+                if(isConnectionForced)
+                    SysConfigMenu_ReleaseForcedConnection();
+                autoConnectStatus = "off";
+                autoConnectAttempts = 0;
+                autoConnectStablePolls = 0;
+                SysConfigMenu_NotifyAutoConnect();
+                LightLock_Unlock(&wifiLock);
+            }
+            else
+            {
+                SysConfigMenu_ForceWifiConnection(slot, true);
+
+                Draw_Lock();
+                Draw_ClearFramebuffer();
+                Draw_FlushFramebuffer();
+                Draw_Unlock();
+            }
+        }
+        else if(pressed & KEY_Y)
+        {
+            LightLock_Lock(&wifiLock);
+            if(isConnectionForced)
+                SysConfigMenu_ReleaseForcedConnection();
+            LightLock_Unlock(&wifiLock);
         }
         else if(pressed & KEY_DOWN)
         {
@@ -497,27 +594,160 @@ void SysConfigMenu_ControlWifi(void)
     while(!menuShouldExit);
 }
 
-void SysConfigMenu_DisableForcedWifiConnection(void)
+// Uses a private ndm:u session so it cannot race with minisoc's global ndmuInit/ndmuExit refcount.
+static Result SysConfigMenu_GetNdmExclusiveState(ndmExclusiveState *state)
 {
-    Draw_Lock();
-    Draw_ClearFramebuffer();
-    Draw_FlushFramebuffer();
-    Draw_Unlock();
+    Handle ndmHandle = 0;
+    Result res = srvGetServiceHandle(&ndmHandle, "ndm:u");
+    if(R_FAILED(res))
+        return res;
 
-    acExit();
-    SysConfigMenu_UpdateStatus(true);
-
-    do
+    u32 *cmdbuf = getThreadCommandBuffer();
+    cmdbuf[0] = IPC_MakeHeader(0x3, 0, 0); // NDMU_GetExclusiveState
+    res = svcSendSyncRequest(ndmHandle);
+    if(R_SUCCEEDED(res))
     {
-        Draw_Lock();
-        Draw_DrawString(10, 10, COLOR_TITLE, "System configuration menu");
-        Draw_DrawString(10, 30, COLOR_WHITE, "Forced connection successfully disabled.\nNote: auto-connection may remain broken.");
-
-        u32 pressed = waitInputWithTimeout(1000);
-        if(pressed & KEY_B)
-            return;
+        res = (Result)cmdbuf[1];
+        if(R_SUCCEEDED(res))
+            *state = (ndmExclusiveState)cmdbuf[2];
     }
-    while(!menuShouldExit);
+
+    svcCloseHandle(ndmHandle);
+    return res;
+}
+
+// Returns how long to wait before the next step, -1 to wait for SysConfigMenu_NotifyAutoConnect. wifiLock must be held.
+static s64 SysConfigMenu_AutoConnectStep(void)
+{
+    u32 slot = LumaConfig_GetAutoWifiSlot();
+
+    if(slot == 0)
+    {
+        autoConnectStatus = "off";
+        return -1;
+    }
+
+    bool wireless = (*(vu8 *)((0x10140000 | (1u << 31)) + 0x180)) != 0;
+    if(menuShouldExit || !wireless || !isServiceUsable("ac:u") || !isServiceUsable("ndm:u") || !isServiceUsable("nwm::EXT"))
+    {
+        autoConnectStatus = "waiting: asleep or wireless off";
+        return WIFI_AUTO_POLL_NS;
+    }
+
+    ndmExclusiveState exclusiveState = NDM_EXCLUSIVE_STATE_NONE;
+    if(R_FAILED(SysConfigMenu_GetNdmExclusiveState(&exclusiveState)))
+        return WIFI_AUTO_POLL_NS;
+
+    // Local play and StreetPass need the radio for themselves
+    if(exclusiveState >= NDM_EXCLUSIVE_STATE_LOCAL_COMMUNICATIONS)
+    {
+        if(isConnectionForced)
+            SysConfigMenu_ReleaseForcedConnection();
+        autoConnectStatus = "waiting: local play";
+        return WIFI_AUTO_POLL_NS;
+    }
+
+    // GetWifiStatus also fails while the system is trying to connect by itself, which can go on indefinitely on
+    // a network without internet access. So that isn't something to wait out, but GetStatus has the final say on
+    // a failure as dropping a working connection would be worse.
+    u32 wifiStatus = 0, acStatus = 0;
+    if(R_FAILED(acInit()))
+        return WIFI_AUTO_POLL_NS;
+    bool connected = (R_SUCCEEDED(ACU_GetWifiStatus(&wifiStatus)) && wifiStatus != 0) || (R_SUCCEEDED(ACU_GetStatus(&acStatus)) && acStatus == 3);
+    acExit();
+
+    // Whoever made this connection, it isn't ours to interrupt
+    if(connected)
+    {
+        autoConnectStatus = "connected";
+        if(++autoConnectStablePolls >= WIFI_AUTO_STABLE_POLLS)
+            autoConnectAttempts = 0;
+        return WIFI_AUTO_POLL_NS;
+    }
+    autoConnectStablePolls = 0;
+
+    if(isConnectionForced)
+        SysConfigMenu_ReleaseForcedConnection();
+
+    if(autoConnectAttempts >= WIFI_AUTO_MAX_ATTEMPTS)
+    {
+        autoConnectStatus = "gave up until lid is reopened";
+        return -1;
+    }
+
+    char ssid[0x20 + 1] = {0};
+    if(SysConfigMenu_ConnectToSlot(slot - 1, ssid))
+    {
+        autoConnectAttempts++;
+        autoConnectStatus = "connected";
+        return WIFI_AUTO_POLL_NS;
+    }
+
+    u32 attempts = ++autoConnectAttempts;
+    if(attempts >= WIFI_AUTO_MAX_ATTEMPTS)
+    {
+        autoConnectStatus = "gave up until lid is reopened";
+        return -1;
+    }
+    autoConnectStatus = "failed, will retry";
+    return WIFI_AUTO_BACKOFF_NS << (attempts - 1);
+}
+
+static void SysConfigMenu_AutoConnectThreadMain(void)
+{
+    Handle handles[2] = { preTerminationEvent, autoConnectEvent };
+    s64 timeout = LumaConfig_GetAutoWifiSlot() != 0 ? WIFI_AUTO_SETTLE_NS : -1;
+
+    for(;;)
+    {
+        s32 idx = -1;
+        Result res = svcWaitSynchronizationN(&idx, handles, 2, false, timeout);
+        if(R_FAILED(res) || (res == 0 && idx == 0))
+            break;
+
+        if(res == 0)
+        {
+            LightLock_Lock(&wifiLock);
+            autoConnectAttempts = 0;
+            autoConnectStablePolls = 0;
+            if(LumaConfig_GetAutoWifiSlot() == 0)
+            {
+                autoConnectStatus = "off";
+                timeout = -1;
+            }
+            else
+                timeout = WIFI_AUTO_SETTLE_NS;
+            LightLock_Unlock(&wifiLock);
+            continue;
+        }
+
+        LightLock_Lock(&wifiLock);
+        timeout = SysConfigMenu_AutoConnectStep();
+        LightLock_Unlock(&wifiLock);
+    }
+}
+
+void SysConfigMenu_NotifyAutoConnect(void)
+{
+    if(autoConnectEvent != 0)
+        svcSignalEvent(autoConnectEvent);
+}
+
+MyThread *SysConfigMenu_CreateAutoConnectThread(void)
+{
+    LightLock_Init(&wifiLock);
+    autoConnectStatus = LumaConfig_GetAutoWifiSlot() != 0 ? "starting" : "off";
+
+    // Not worth failing to boot over: without the thread, the feature just does nothing
+    if(R_FAILED(svcCreateEvent(&autoConnectEvent, RESET_ONESHOT)))
+        return NULL;
+    if(R_FAILED(MyThread_Create(&autoConnectThread, SysConfigMenu_AutoConnectThreadMain, autoConnectThreadStack, THREAD_STACK_SIZE, 55, CORE_SYSTEM)))
+    {
+        svcCloseHandle(autoConnectEvent);
+        autoConnectEvent = 0;
+        return NULL;
+    }
+    return &autoConnectThread;
 }
 
 void SysConfigMenu_ToggleCardIfPower(void)
