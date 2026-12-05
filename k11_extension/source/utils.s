@@ -91,10 +91,10 @@ KObjectMutex__Release:
     cmp r1, #0
     bxle lr
 
+    @ Tail call: the kernel function returns directly to our caller
     ldr r12, =KObjectMutex__ErrorOccured
     ldr r12, [r12]
-    blx r12
-    bx lr
+    bx r12
 
 .global KProcessHwInfo__MapL1Section_Hook
 .type   KProcessHwInfo__MapL1Section_Hook, %function
