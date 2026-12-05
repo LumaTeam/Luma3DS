@@ -15,6 +15,7 @@
 #include "minisoc.h"
 #include "sock_util.h"
 #include "sleep.h"
+#include "menus/sysconfig.h"
 
 extern Handle preTerminationEvent;
 extern bool preTerminationRequested;
@@ -337,7 +338,16 @@ bool    Wifi__IsConnected(void)
     u32     status = 0;
     u32     wifistatus = 0;
 
-    acInit();
-    return R_SUCCEEDED(ACU_GetWifiStatus(&wifistatus)) && wifistatus > 0
+    SysConfigMenu_LockWifi();
+    if (R_FAILED(acInit()))
+    {
+        SysConfigMenu_UnlockWifi();
+        return false;
+    }
+
+    bool connected = R_SUCCEEDED(ACU_GetWifiStatus(&wifistatus)) && wifistatus > 0
         && R_SUCCEEDED(ACU_GetStatus(&status)) && status != 1;
+    acExit();
+    SysConfigMenu_UnlockWifi();
+    return connected;
 }
