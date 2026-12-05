@@ -93,8 +93,7 @@ KObjectMutex__Release:
 
     ldr r12, =KObjectMutex__ErrorOccured
     ldr r12, [r12]
-    blx r12
-    bx lr
+    bx r12
 
 .global KProcessHwInfo__MapL1Section_Hook
 .type   KProcessHwInfo__MapL1Section_Hook, %function
