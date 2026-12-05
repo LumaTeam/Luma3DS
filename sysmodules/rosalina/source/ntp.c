@@ -29,6 +29,8 @@
 #include <string.h>
 #include "utils.h"
 #include "minisoc.h"
+#include "ifile.h"
+#include "fmt.h"
 #include "ntp.h"
 
 #define NUM2BCD(n)          ((n<99) ? (((n/10)*0x10)|(n%10)) : 0x99)
@@ -37,11 +39,21 @@
 
 #define MSEC_DELTA_1900_2000 3155673600000ull
 
-#define MAKE_IPV4(a,b,c,d)  ((a) << 24 | (b) << 16 | (c) << 8 | (d))
+#define MAKE_IPV4(a,b,c,d)  ((u32)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
-#ifndef NTP_IP
-#define NTP_IP              MAKE_IPV4(51, 137, 137, 111) // time.windows.com
+// Tried in order until one answers, unless the user has set a server. These have to be addresses: Rosalina has no DNS.
+static const u32 ntpDefaultServers[] = {
+#ifdef NTP_IP
+    NTP_IP,
+#else
+    MAKE_IPV4(194, 58, 200, 20),    // ntp.se, the Swedish national time service
+    MAKE_IPV4(192, 53, 103, 108),   // ptbtime1.ptb.de, the German national metrology institute
+    MAKE_IPV4(51, 137, 137, 111),   // time.windows.com, not blocked in China
 #endif
+};
+
+#define NTP_SERVER_FILE     "/luma/ntp_server.txt" // a single IPv4 address, can also be edited from a PC
+#define NTP_REPLY_TIMEOUT_MSEC 3000
 
 // From https://github.com/lettier/ntpclient/blob/master/source/c/main.c
 
@@ -75,22 +87,98 @@ typedef struct NtpPacket
 
 } NtpPacket;            // Total: 384 bits or 48 bytes.
 
-Result ntpGetTimeStamp(u64 *msSince1900, u64 *samplingTick)
+// Returns 0 if str isn't an IPv4 address
+static u32 ntpParseIp(const char *str)
+{
+    while(*str == ' ' || *str == '\t')
+        str++;
+
+    u32 ip = 0, octet = 0, dots = 0;
+    bool hasDigit = false;
+
+    for(; *str != 0 && *str != '\r' && *str != '\n'; str++)
+    {
+        if(*str == ' ' || *str == '\t')
+        {
+            while(*str == ' ' || *str == '\t')
+                str++;
+            if(*str != 0 && *str != '\r' && *str != '\n')
+                return 0;
+            break;
+        }
+        else if(*str == '.' && hasDigit && dots < 3)
+        {
+            ip = ip << 8 | octet;
+            octet = 0;
+            hasDigit = false;
+            dots++;
+        }
+        else if(*str >= '0' && *str <= '9' && octet * 10 + (*str - '0') <= 255)
+        {
+            octet = octet * 10 + (*str - '0');
+            hasDigit = true;
+        }
+        else
+            return 0;
+    }
+
+    return dots == 3 && hasDigit ? ip << 8 | octet : 0;
+}
+
+static FS_ArchiveID ntpGetServerFileArchive(void)
+{
+    s64 out = 0;
+    svcGetSystemInfo(&out, 0x10000, 0x203);
+    return (bool)out ? ARCHIVE_SDMC : ARCHIVE_NAND_RW;
+}
+
+u32 ntpGetServerIp(void)
+{
+    char buf[32] = {0};
+    IFile file = {0};
+    u64 total = 0;
+
+    FS_ArchiveID archiveId = ntpGetServerFileArchive();
+    if(R_FAILED(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, NTP_SERVER_FILE), FS_OPEN_READ)))
+        return 0;
+
+    Result res = IFile_Read(&file, &total, buf, sizeof(buf) - 1);
+    IFile_Close(&file);
+
+    return R_SUCCEEDED(res) ? ntpParseIp(buf) : 0;
+}
+
+Result ntpSetServerIp(u32 ip)
+{
+    char buf[17];
+    IFile file = {0};
+    u64 total;
+
+    int n = sprintf(buf, "%d.%d.%d.%d\n", (int)(ip >> 24), (int)((ip >> 16) & 0xFF), (int)((ip >> 8) & 0xFF), (int)(ip & 0xFF));
+
+    FS_ArchiveID archiveId = ntpGetServerFileArchive();
+    Result res = IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, NTP_SERVER_FILE), FS_OPEN_CREATE | FS_OPEN_WRITE);
+    if(R_SUCCEEDED(res))
+    {
+        res = IFile_SetSize(&file, n);
+        if(R_SUCCEEDED(res))
+            res = IFile_Write(&file, &total, buf, n, 0);
+        IFile_Close(&file);
+    }
+
+    return res;
+}
+
+static Result ntpQueryServer(u32 serverIp, u64 *msSince1900, u64 *samplingTick)
 {
     Result res = 0;
     struct linger linger;
     *msSince1900 = 0;
     *samplingTick = 0;
 
-    res = miniSocInit();
-    if(R_FAILED(res))
-        return res;
-
     int sock = socSocket(AF_INET, SOCK_DGRAM, 0);
-    if (sock < -10000) {
-        // Socket services broken
-        return sock;
-    }
+    if (sock < 0)
+        return sock < -10000 ? sock : -1;
 
     struct sockaddr_in servAddr = {0}; // Server address data structure.
     NtpPacket packet = {0};
@@ -103,21 +191,34 @@ Result ntpGetTimeStamp(u64 *msSince1900, u64 *samplingTick)
 
     // Copy the server's IP address to the server address structure.
 
-    servAddr.sin_addr.s_addr = htonl(NTP_IP);
+    servAddr.sin_addr.s_addr = htonl(serverIp);
     // Convert the port number integer to network big-endian style and save it to the server address structure.
 
     servAddr.sin_port = htons(123);
 
-    // Call up the server using its IP address and port number.
+    // Call up the server using its IP address and port number. The codes tell the failures apart on the menu.
     res = -1;
     if(socConnect(sock, (struct sockaddr *)&servAddr, sizeof(struct sockaddr_in)) < 0)
         goto cleanup;
 
+    res = -2;
     u64 roundTripTicks = svcGetSystemTick();
     if(socSend(sock, &packet, sizeof(NtpPacket), 0) < 0)
         goto cleanup;
 
-    if(socRecv(sock, &packet, sizeof(NtpPacket), 0) < 0)
+    // The server is user-provided and this is UDP: it may never answer
+    res = -3;
+    struct pollfd pfd = { .fd = sock, .events = POLLIN, .revents = 0 };
+    if(socPoll(&pfd, 1, NTP_REPLY_TIMEOUT_MSEC) <= 0 || !(pfd.revents & POLLIN))
+        goto cleanup;
+
+    res = -4;
+    if(socRecv(sock, &packet, sizeof(NtpPacket), 0) < (ssize_t)sizeof(NtpPacket))
+        goto cleanup;
+
+    // Reject unusable replies: LI=3 or stratum>=16 is unsynchronized, stratum=0 is KoD/refused, mode!=4 is not a server reply
+    res = -5;
+    if((packet.li_vn_mode >> 6) == 3 || (packet.li_vn_mode & 0x07) != 4 || packet.stratum == 0 || packet.stratum >= 16 || packet.txTm_s == 0)
         goto cleanup;
     roundTripTicks = svcGetSystemTick() - roundTripTicks;
     u64 dt = 1000 * 1000 * roundTripTicks / (2 * SYSCLOCK_ARM11); // avg = round trip time / 2
@@ -140,8 +241,32 @@ cleanup:
     socSetsockopt(sock, SOL_SOCKET, SO_LINGER, &linger, sizeof(struct linger));
 
     socClose(sock);
-    miniSocExit();
 
+    return res;
+}
+
+Result ntpGetTimeStamp(u64 *msSince1900, u64 *samplingTick)
+{
+    *msSince1900 = 0;
+    *samplingTick = 0;
+
+    u32 serverIp = ntpGetServerIp();
+
+    Result res = miniSocInit();
+    if(R_FAILED(res))
+        return res;
+
+    // A server the user chose stands alone: if it's down, don't contact public ones behind their back
+    if(serverIp != 0)
+        res = ntpQueryServer(serverIp, msSince1900, samplingTick);
+    else
+    {
+        res = -1;
+        for(u32 i = 0; i < sizeof(ntpDefaultServers) / sizeof(ntpDefaultServers[0]) && R_FAILED(res); i++)
+            res = ntpQueryServer(ntpDefaultServers[i], msSince1900, samplingTick);
+    }
+
+    miniSocExit();
     return res;
 }
 

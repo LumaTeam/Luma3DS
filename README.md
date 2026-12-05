@@ -42,6 +42,8 @@ Once boot9strap has been installed, simply download the [latest release archive]
 
 **GDB ports**, when enabled, are `4000-4002` for the normal ports. Use of `attach` in "extended-remote" mode, alongside `info os processes` is supported and encouraged (for reverse-engineering, also check out `monitor getmemregions`). The port for the break-on-start feature is `4003` without "extended-remote". Both devkitARM-patched GDB and IDA Pro (without "stepping support" enabled) are actively supported.
 
+**Custom NTP server**: `Update time and date via NTP` tries `ntp.se`, `ptbtime1.ptb.de` and `time.windows.com` in that order by default. To use your own server instead, for example on a network with no internet access, enter its IPv4 address in Rosalina, under `Miscellaneous options` > `Set NTP server`; no other server is contacted then. It is saved to `/luma/ntp_server.txt`, which can also be edited from a PC. Entering `0.0.0.0` restores the defaults.
+
 We have a wiki, however it is currently very outdated.
 
 ## Components
