@@ -25,6 +25,7 @@
 */
 
 #include <3ds.h>
+#include "ftp_server.h"
 #include "memory.h"
 #include "menu.h"
 #include "service_manager.h"
@@ -263,6 +264,7 @@ int main(void)
         svcBreak(USERBREAK_ASSERT);
 
     Draw_Init();
+    FtpServer_Init();
     Cheat_SeedRng(svcGetSystemTick());
     LumaConfig_LoadMcuConfig();
     ScreenFiltersMenu_LoadConfig();
@@ -279,6 +281,7 @@ int main(void)
     TaskRunner_Terminate();
 
     MyThread_Join(menuThread, -1LL);
+    FtpServer_Disable(-1LL);
 
     MyThread_Join(taskRunnerThread, -1LL);
     MyThread_Join(errDispThread, -1LL);
