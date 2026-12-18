@@ -84,6 +84,7 @@ To build Luma3DS, the following is needed:
 * git
 * [makerom](https://github.com/jakcron/Project_CTR) in `$PATH`
 * [firmtool](https://github.com/TuxSH/firmtool) installed
+* CMake, Python 3, curl, tar with bzip2 support, and sha256sum (for the pinned Mbed TLS dependency)
 * up-to-date devkitARM and libctru:
     * install `dkp-pacman` (or, for distributions that already provide pacman, add repositories): https://devkitpro.org/wiki/devkitPro_pacman
     * install packages from `3ds-dev` metapackage: `sudo dkp-pacman -S 3ds-dev --needed`
