@@ -39,14 +39,16 @@ CFLAGS	:=	-g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-value -Os -mword-reloc
 			-fomit-frame-pointer -ffunction-sections -fdata-sections -fno-math-errno \
 			$(FALSEPOSITIVES) $(ARCH) $(DEFINES)
 
-CFLAGS	+=	$(INCLUDE)
+CFLAGS	+=	$(INCLUDE) -DMBEDTLS_CONFIG_FILE=\"ftp_mbedtls_config.h\"
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map),-wrap,exit,--section-start,.text=0x14000000
 
-LIBS	:=	-lctru -lm
+MBEDTLS_DIR	:= $(if $(TOPDIR),$(TOPDIR),$(CURDIR))/build/mbedtls
+MBEDTLS_LIBS	:= $(addprefix $(MBEDTLS_DIR)/arm/library/lib,mbedtls.a mbedx509.a mbedcrypto.a)
+LIBS	:=	$(MBEDTLS_LIBS) -lctru -lm
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
@@ -96,7 +98,7 @@ export HFILES_BIN	:=	$(addsuffix .h,$(subst .,_,$(BINFILES)))
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 			$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
-			-I$(CURDIR)/$(BUILD)
+			-I$(CURDIR)/$(BUILD) -I$(MBEDTLS_DIR)/mbedtls-3.6.8/include
 
 export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
@@ -105,7 +107,10 @@ export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 #---------------------------------------------------------------------------------
 all: $(BUILD)
 
-$(BUILD):
+$(MBEDTLS_DIR)/.built: include/ftp_mbedtls_config.h third_party/build-mbedtls.sh
+	@sh third_party/build-mbedtls.sh
+
+$(BUILD): $(MBEDTLS_DIR)/.built
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
@@ -130,7 +135,7 @@ $(OUTPUT).cxi	:	$(OUTPUT).elf $(OUTPUT).rsf
 	@makerom -f ncch -rsf $(word 2,$^) -nocodepadding -o $@ -elf $<
 	@echo built ... $(notdir $@)
 
-$(OUTPUT).elf	:	$(OFILES)
+$(OUTPUT).elf	:	$(OFILES) $(MBEDTLS_LIBS)
 
 %.elf: $(OFILES)
 	@echo linking $(notdir $@)

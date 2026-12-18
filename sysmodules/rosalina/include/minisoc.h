@@ -40,6 +40,10 @@ int socSetsockopt(int sockfd, int level, int optname, const void *optval, sockle
 int socClose(int sockfd);
 long socGethostid(void);
 
+// Nonblocking TCP I/O. Returns negative errno on failure.
+ssize_t socRecvNonblocking(int sockfd, void *buf, size_t len);
+ssize_t socSendNonblocking(int sockfd, const void *buf, size_t len);
+
 ssize_t socRecvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen);
 ssize_t socSendto(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen);
 
