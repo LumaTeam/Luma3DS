@@ -346,10 +346,15 @@ int socAccept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 
     if(ret >= 0 && addr != NULL)
     {
-        addr->sa_family = tmpaddr[1];
         if(*addrlen > tmpaddr[0])
             *addrlen = tmpaddr[0];
-        memcpy(addr->sa_data, &tmpaddr[2], *addrlen - 2);
+        if(*addrlen > sizeof(tmpaddr))
+            *addrlen = sizeof(tmpaddr);
+        if(*addrlen >= 2)
+        {
+            addr->sa_family = tmpaddr[1];
+            memcpy(addr->sa_data, &tmpaddr[2], *addrlen - 2);
+        }
     }
 
     if(ret < 0)
@@ -523,7 +528,7 @@ long socGethostid(void)
     return ret;
 }
 
-static ssize_t _socuipc_cmd7(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen)
+static ssize_t _socuipc_cmd7(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen, bool returnErrno)
 {
     int ret = 0;
     u32 *cmdbuf = getThreadCommandBuffer();
@@ -557,19 +562,15 @@ static ssize_t _socuipc_cmd7(int sockfd, void *buf, size_t len, int flags, struc
     staticbufs[0] = saved_threadstorage[0];
     staticbufs[1] = saved_threadstorage[1];
 
-    if(ret != 0) {
-        //errno = SYNC_ERROR;
-        return -1;
-    }
+    if(ret != 0)
+        return returnErrno ? -EIO : -1;
 
     ret = (int)cmdbuf[1];
     if(ret == 0)
         ret = _net_convert_error(cmdbuf[2]);
 
-    if(ret < 0) {
-        //errno = -ret;
-        return -1;
-    }
+    if(ret < 0)
+        return returnErrno ? ret : -1;
 
     if(src_addr != NULL) {
         src_addr->sa_family = tmpaddr[1];
@@ -641,7 +642,7 @@ static ssize_t _socuipc_cmd8(int sockfd, void *buf, size_t len, int flags, struc
     return ret;
 }
 
-static ssize_t _socuipc_cmd9(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen)
+static ssize_t _socuipc_cmd9(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen, bool returnErrno)
 {
     int ret = 0;
     u32 *cmdbuf = getThreadCommandBuffer();
@@ -657,8 +658,7 @@ static ssize_t _socuipc_cmd9(int sockfd, const void *buf, size_t len, int flags,
             tmp_addrlen = 0x1c;
 
         if(addrlen < tmp_addrlen) {
-            //errno = EINVAL;
-            return -1;
+            return returnErrno ? -EINVAL : -1;
         }
 
         tmpaddr[0] = tmp_addrlen;
@@ -678,21 +678,14 @@ static ssize_t _socuipc_cmd9(int sockfd, const void *buf, size_t len, int flags,
     cmdbuf[10] = (u32)buf;
 
     ret = svcSendSyncRequest(miniSocHandle);
-    if(ret != 0) {
-        //errno = SYNC_ERROR;
-        return ret;
-    }
+    if(ret != 0)
+        return returnErrno ? -EIO : ret;
 
     ret = (int)cmdbuf[1];
     if(ret == 0)
         ret = _net_convert_error(cmdbuf[2]);
 
-    if(ret < 0) {
-        //errno = -ret;
-        return -1;
-    }
-
-    return ret;
+    return ret < 0 && !returnErrno ? -1 : ret;
 }
 
 static ssize_t _socuipc_cmda(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen)
@@ -753,12 +746,22 @@ ssize_t socRecvfrom(int sockfd, void *buf, size_t len, int flags, struct sockadd
 {
     if(len < 0x2000)
         return _socuipc_cmd8(sockfd, buf, len, flags, src_addr, addrlen);
-    return _socuipc_cmd7(sockfd, buf, len, flags, src_addr, addrlen);
+    return _socuipc_cmd7(sockfd, buf, len, flags, src_addr, addrlen, false);
+}
+
+ssize_t socRecvNonblocking(int sockfd, void *buf, size_t len)
+{
+    return _socuipc_cmd7(sockfd, buf, len, MSG_DONTWAIT, NULL, NULL, true);
 }
 
 ssize_t socSendto(int sockfd, const void *buf, size_t len, int flags, const struct sockaddr *dest_addr, socklen_t addrlen)
 {
     if(len < 0x2000)
         return _socuipc_cmda(sockfd, buf, len, flags, dest_addr, addrlen);
-    return _socuipc_cmd9(sockfd, buf, len, flags, dest_addr, addrlen);
+    return _socuipc_cmd9(sockfd, buf, len, flags, dest_addr, addrlen, false);
+}
+
+ssize_t socSendNonblocking(int sockfd, const void *buf, size_t len)
+{
+    return _socuipc_cmd9(sockfd, buf, len, MSG_DONTWAIT, NULL, 0, true);
 }
