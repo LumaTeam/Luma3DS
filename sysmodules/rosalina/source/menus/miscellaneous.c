@@ -185,6 +185,9 @@ void MiscellaneousMenu_ChangeMenuCombo(void)
     posY = Draw_DrawFormattedString(10, 30, COLOR_WHITE, "The current menu combo is:  %s", comboStrOrig);
     posY = Draw_DrawString(10, posY + SPACING_Y, COLOR_WHITE, "Please enter the new combo:");
 
+    Draw_FlushFramebuffer();
+    Draw_Unlock();
+
     menuCombo = waitCombo();
     LumaConfig_ConvertComboToString(comboStr, menuCombo);
 
