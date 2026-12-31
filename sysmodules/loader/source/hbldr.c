@@ -297,6 +297,13 @@ void hbldrPatchExHeaderInfo(ExHeader_Info *exhi)
     memset(kcaps0->descriptors, 0xFF, sizeof(kcaps0->descriptors));
     memcpy(kcaps0->descriptors, kernelCaps, sizeof(kernelCaps));
 
+    if (isN3DS)
+    {
+        u32 i = sizeof(kernelCaps) / sizeof(kernelCaps[0]);
+        kcaps0->descriptors[i]     = 0xFF81E800; // RW static range mapping: 0x1E800000 (QTM RAM, start)
+        kcaps0->descriptors[i + 1] = 0xFF81EA00; // RW static range mapping: 0x1EA00000 (QTM RAM, first 2 MiB, end)
+    }
+
     // Set kernel release version to the current kernel version
     kcaps0->descriptors[0] = 0xFC000000 | (osGetKernelVersion() >> 16);
 }
