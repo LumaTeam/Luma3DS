@@ -512,6 +512,8 @@ void SysConfigMenu_DisableForcedWifiConnection(void)
         Draw_Lock();
         Draw_DrawString(10, 10, COLOR_TITLE, "System configuration menu");
         Draw_DrawString(10, 30, COLOR_WHITE, "Forced connection successfully disabled.\nNote: auto-connection may remain broken.");
+        Draw_FlushFramebuffer();
+        Draw_Unlock();
 
         u32 pressed = waitInputWithTimeout(1000);
         if(pressed & KEY_B)
