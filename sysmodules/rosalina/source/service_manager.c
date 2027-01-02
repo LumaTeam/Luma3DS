@@ -162,7 +162,7 @@ cleanup:
     for (u32 i = 0; notifications[i].handler != NULL; i++) {
         // Termination & ready for reboot events send by PM using PublishToProcess don't require subscription.
         if (notifications[i].id != 0x100 && notifications[i].id != 0x179) {
-            TRY(srvUnsubscribe(notifications[i].id));
+            srvUnsubscribe(notifications[i].id);
         }
     }
 
