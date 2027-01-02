@@ -7,9 +7,10 @@ TaskRunner g_taskRunner;
 static MyThread taskRunnerThread;
 static u8 CTR_ALIGN(8) taskRunnerThreadStack[0x1000];
 
-static void taskRunnerNoOpFunction(void *args)
+static void taskRunnerTerminateFunction(void *args)
 {
     (void)args;
+    g_taskRunner.shouldTerminate = true;
 }
 
 MyThread *taskRunnerCreateThread(void)
@@ -37,8 +38,7 @@ void TaskRunner_RunTask(void (*task)(void *argdata), void *argdata, size_t argsi
 
 void TaskRunner_Terminate(void)
 {
-    g_taskRunner.shouldTerminate = true;
-    TaskRunner_RunTask(taskRunnerNoOpFunction, NULL, 0);
+    TaskRunner_RunTask(taskRunnerTerminateFunction, NULL, 0);
 }
 
 void TaskRunner_HandleTasks(void)
